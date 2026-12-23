@@ -208,7 +208,7 @@ jobs:
           IMAGE: ${{ needs.publish.outputs.image }}
         run: |
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker buildx imagetools create --tag "${IMAGE%@*}:production" "$IMAGE"
+          docker buildx imagetools create --prefer-index=false --tag "${IMAGE%@*}:production" "$IMAGE"
 
   notify:
     name: Notification d'echec
