@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CourseBox</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header><h1>CourseBox</h1><p>Application de démonstration DevSecOps</p></header>
+  <main>
+    <p id="message" role="status"></p>
+    <section id="auth">
+      <h2>Compte</h2>
+      <form id="auth-form">
+        <label>Nom <input name="username" autocomplete="username" required></label>
+        <label>Mot de passe (12 caractères min.)
+          <input name="password" type="password" autocomplete="current-password" minlength="12" required></label>
+        <button data-action="login">Se connecter</button>
+        <button data-action="register" class="secondary">Créer un compte</button>
+      </form>
+    </section>
+    <section id="new-course" hidden>
+      <h2>Nouveau cours</h2>
+      <form id="course-form">
+        <label>Titre <input name="title" maxlength="120" required></label>
+        <label>Description <textarea name="description" maxlength="2000" required></textarea></label>
+        <button>Publier</button>
+        <button type="button" id="logout" class="secondary">Se déconnecter</button>
+      </form>
+    </section>
+    <section>
+      <h2>Cours</h2>
+      <label>Rechercher <input id="search" type="search"></label>
+      <ul id="courses"></ul>
+    </section>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+metadata:
+  id: CKV2_PFA_2
+  name: Pas de conteneur privilegie ni d elevation de privileges
+  category: GENERAL_SECURITY
+definition:
+  and:
+    - cond_type: attribute
+      resource_types: [docker_container]
+      attribute: privileged
+      operator: not_equals
+      value: true
+    - cond_type: attribute
+      resource_types: [docker_container]
+      attribute: security_opts
+      operator: contains
+      value: "no-new-privileges:true"

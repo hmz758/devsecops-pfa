@@ -1,0 +1,15 @@
+metadata:
+  id: CKV2_PFA_3
+  name: Les ports publies ecoutent uniquement sur localhost
+  category: GENERAL_SECURITY
+definition:
+  or:
+    - cond_type: attribute
+      resource_types: [docker_container]
+      attribute: ports
+      operator: not_exists
+    - cond_type: attribute
+      resource_types: [docker_container]
+      attribute: ports.ip
+      operator: equals
+      value: 127.0.0.1

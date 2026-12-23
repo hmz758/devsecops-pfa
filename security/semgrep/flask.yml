@@ -1,0 +1,10 @@
+rules:
+  # Regle volontairement stricte : tout texte SQL qui n'est pas une constante est refuse.
+  - id: sql-non-constant
+    languages: [python]
+    severity: ERROR
+    message: Le texte SQL doit etre une constante. Passer les valeurs en parametres (%s).
+    metadata: { category: security, cwe: "CWE-89", owasp: "A03:2021 Injection" }
+    patterns:
+      - pattern: $CONN.execute($SQL, ...)
+      - pattern-not: $CONN.execute("...", ...)

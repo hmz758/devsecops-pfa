@@ -1,0 +1,36 @@
+# Developpement local uniquement. Staging et production passent par Terraform (infra/).
+services:
+  db:
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    user: postgres
+    environment:
+      POSTGRES_USER: coursebox
+      POSTGRES_DB: coursebox
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?definir DB_PASSWORD dans .env}
+    volumes: ["db:/var/lib/postgresql/data"]
+    networks: [back]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "coursebox"]
+      interval: 5s
+      retries: 10
+  app:
+    build: .
+    environment:
+      DATABASE_URL: postgresql://coursebox:${DB_PASSWORD}@db:5432/coursebox
+      SECRET_KEY: ${SECRET_KEY:?definir SECRET_KEY dans .env}
+      COOKIE_SECURE: "false"
+    ports: ["127.0.0.1:8080:8000"]
+    networks: [front, back]
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      db: { condition: service_healthy }
+networks:
+  front:
+  back: { internal: true }
+volumes:
+  db:

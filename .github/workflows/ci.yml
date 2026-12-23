@@ -1,0 +1,229 @@
+name: DevSecOps
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1" # chaque lundi : de nouvelles CVE paraissent sans nouveau commit
+
+# Aucun droit par defaut : chaque job declare le strict necessaire.
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Lint et tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: read }
+    services:
+      db:
+        image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+        env: { POSTGRES_HOST_AUTH_METHOD: trust } # base jetable, isolee dans le runner
+        ports: ["127.0.0.1:5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.13" }
+      - run: pip install --require-hashes -r requirements-dev.txt
+      - run: ruff check .
+      - run: pytest --cov=app --cov-fail-under=80
+        env: { DATABASE_URL: "postgresql://postgres@127.0.0.1:5432/postgres" }
+
+  static:
+    name: Securite du code (secrets, SAST, SCA, IaC)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # Gitleaks analyse tout l'historique
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.13" }
+      - run: mkdir -p reports
+
+      # Les scanners ne bloquent pas eux-memes : la decision revient a security/gate.py.
+      - name: Secrets (Gitleaks)
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f git . --redact --exit-code 0 \
+            --report-format json --report-path reports/gitleaks.json
+      - name: Outils d'analyse
+        run: |
+          python -m venv "$RUNNER_TEMP/sec" && python -m venv "$RUNNER_TEMP/iac"
+          "$RUNNER_TEMP/sec/bin/pip" install -q --require-hashes -r requirements-sec.txt
+          "$RUNNER_TEMP/iac/bin/pip" install -q --require-hashes -r requirements-iac.txt
+          echo "$RUNNER_TEMP/sec/bin" >> "$GITHUB_PATH"
+      - name: SAST (Bandit)
+        run: bandit -q -r . -c pyproject.toml -f json -o reports/bandit.json --exit-zero
+      - name: SAST (Semgrep)
+        run: |
+          semgrep scan --metrics off --exclude demo --exclude tests --json-output reports/semgrep.json \
+            --config security/semgrep --config p/python --config p/flask --config p/javascript
+      - name: CI/CD (zizmor)
+        run: zizmor --offline --no-exit-codes --format json .github > reports/zizmor.json
+      - name: IaC (Checkov)
+        run: |
+          "$RUNNER_TEMP/iac/bin/checkov" -d . --config-file .checkov.yaml --soft-fail -o json > reports/checkov.json
+      - name: Dockerfile (Hadolint)
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with: { dockerfile: Dockerfile, format: json, output-file: reports/hadolint.json, no-fail: true }
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with: { version: v0.76.2 }
+      - name: SCA (Trivy)
+        run: trivy fs --quiet --scanners vuln --format json --output reports/trivy-deps.json requirements.txt
+
+      - name: Quality gate
+        run: >
+          python security/gate.py --stage code --reports reports
+          --tools gitleaks bandit semgrep trivy-deps hadolint checkov zizmor
+      - name: Resume
+        if: always()
+        run: cat reports/gate-code.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: reports-code, path: reports/, retention-days: 90 }
+
+  image:
+    name: Construction et scan de l'image
+    needs: [test, static]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: { contents: read } # ce job execute du code du depot : aucun jeton d'ecriture
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: mkdir -p reports && docker build --pull -t coursebox:ci .
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with: { version: v0.76.2 }
+      - name: Scan de l'image et SBOM (Trivy)
+        run: |
+          trivy image --quiet --scanners vuln --format json --output reports/trivy-image.json coursebox:ci
+          trivy image --quiet --format cyclonedx --output reports/sbom.cdx.json coursebox:ci
+      - name: Quality gate
+        run: python3 security/gate.py --stage image --reports reports --tools trivy-image
+      - name: Resume
+        if: always()
+        run: cat reports/gate-image.md >> "$GITHUB_STEP_SUMMARY"
+      - run: docker save coursebox:ci | gzip > image.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: image, path: image.tar.gz, retention-days: 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: reports-image, path: reports/, retention-days: 90 }
+
+  publish:
+    name: Publication et signature
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+      id-token: write # identite OIDC pour Cosign : aucune cle privee a stocker
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: image }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: reports-image, path: reports }
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Publier
+        id: push
+        env: { TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: |
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          gunzip -c image.tar.gz | docker load
+          docker tag coursebox:ci "$repo:$GITHUB_SHA"
+          docker push "$repo:$GITHUB_SHA"
+          image="$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$repo:$GITHUB_SHA" | grep -m1 "^$repo@sha256:")"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+      - name: Signer et attester le SBOM
+        env: { IMAGE: "${{ steps.push.outputs.image }}" }
+        run: |
+          cosign sign --yes "$IMAGE"
+          cosign attest --yes --type cyclonedx --predicate reports/sbom.cdx.json "$IMAGE"
+
+  staging:
+    name: Staging (Terraform) et DAST
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions: { contents: read, packages: read }
+    env:
+      IMAGE: ${{ needs.publish.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with: { terraform_version: 1.17.3, terraform_wrapper: false }
+      - name: Verifier la signature
+        env: { TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          bash scripts/verify.sh "$IMAGE"
+          docker pull -q "$IMAGE"
+      - name: Deployer
+        run: |
+          terraform -chdir=infra init -input=false
+          terraform -chdir=infra apply -input=false -auto-approve -var environment=staging -var "image=$IMAGE"
+      - name: Test de fumee
+        run: curl --fail --silent --show-error http://127.0.0.1:8080/healthz
+      - name: DAST (OWASP ZAP)
+        run: |
+          mkdir -p reports && chmod 777 reports
+          docker run --rm --network host -v "$PWD/reports:/zap/wrk" ghcr.io/zaproxy/zaproxy:2.17.1@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c \
+            zap-full-scan.py -t http://127.0.0.1:8080 -m 2 -T 15 -I -J zap.json -r zap.html
+      - name: Quality gate
+        run: python3 security/gate.py --stage staging --reports reports --tools zap
+      - name: Resume
+        if: always()
+        run: cat reports/gate-staging.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: reports-staging, path: reports/, retention-days: 90 }
+
+  promote:
+    name: Promotion en production
+    needs: [publish, staging]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: production # approbation manuelle, a activer dans les parametres du depot
+    permissions: { packages: write }
+    steps:
+      - name: Deplacer le tag "production" vers l'image validee
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ needs.publish.outputs.image }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create --tag "${IMAGE%@*}:production" "$IMAGE"
+
+  notify:
+    name: Notification d'echec
+    if: failure() && github.event_name != 'pull_request'
+    needs: [test, static, image, publish, staging, promote]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Telegram (si configure)
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT: ${{ secrets.TELEGRAM_CHAT }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$TELEGRAM_TOKEN" ]; then echo "Telegram non configure"; exit 0; fi
+          curl --fail --silent --show-error -o /dev/null "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendMessage" \
+            --data-urlencode "chat_id=$TELEGRAM_CHAT" --data-urlencode "text=Pipeline bloque : $RUN_URL"

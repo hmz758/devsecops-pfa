@@ -1,0 +1,16 @@
+{
+  "mode": "block",
+  "severity_order": ["info", "low", "medium", "high", "critical"],
+  "max_exception_days": 90,
+  "tools": {
+    "gitleaks": { "category": "Secrets", "block_from": "info" },
+    "bandit": { "category": "SAST", "block_from": "medium" },
+    "semgrep": { "category": "SAST", "block_from": "medium" },
+    "trivy-deps": { "category": "SCA", "block_from": "high" },
+    "hadolint": { "category": "IaC", "block_from": "high" },
+    "checkov": { "category": "IaC", "block_from": "medium" },
+    "zizmor": { "category": "CI/CD", "block_from": "medium" },
+    "trivy-image": { "category": "Conteneur", "block_from": "high", "ignore_unfixed": true },
+    "zap": { "category": "DAST", "block_from": "high" }
+  }
+}

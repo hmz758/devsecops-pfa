@@ -1,0 +1,5 @@
+framework: [dockerfile, terraform] # les workflows sont couverts par zizmor, les secrets par Gitleaks
+skip-path: [demo, tests]
+compact: true
+quiet: true
+external-checks-dir: [security/checkov]

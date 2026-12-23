@@ -1,0 +1,10 @@
+metadata:
+  id: CKV2_PFA_1
+  name: Les conteneurs abandonnent toutes les capacites Linux
+  category: GENERAL_SECURITY
+definition:
+  cond_type: attribute
+  resource_types: [docker_container]
+  attribute: capabilities.drop
+  operator: contains
+  value: ALL
